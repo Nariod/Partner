@@ -9,6 +9,8 @@ repository = "https://github.com/Nariod/Partner"
 
 [dependencies]
 age = { version = "0.12", features = ["armor"] }
+# Use age’s typed header API to decide whether editing preserves recipients.
+age-core = "0.12"
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", features = ["use-std"] }
 zstd = "0.13"

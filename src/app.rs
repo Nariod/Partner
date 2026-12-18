@@ -3,17 +3,14 @@ use crate::{
     editor,
     i18n::strings,
     overlays::{self, Command, Dialog, DialogAction, OverlayAction, Palette, Switcher},
-    session::{OpenDoc, Screen},
+    session::{LockStep, OpenDoc, Screen, UnlockForm},
     tree::{self, TreeAction},
     updater::{self, UpdateMsg, UpdateState},
 };
 use eframe::egui::{self, RichText};
 use partner_core::{
-    crypto::{
-        decrypt_document, encrypt_document, generate_keypair, identity_secret_string, Credential,
-    },
-    model::{Document, NodeId},
-    storage,
+    crypto::{generate_keypair, identity_secret_string, Credential},
+    model::NodeId,
 };
 use std::{
     collections::HashMap,
@@ -22,7 +19,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use zeroize::Zeroizing;
+use zeroize::Zeroize;
 
 pub const APP_ID: &str = "io.github.Nariod.Partner";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -55,7 +52,7 @@ pub enum Action {
 
 pub struct PartnerApp {
     screen: Screen,
-    open: Option<OpenDoc>,
+    reset_text_edits: bool,
     config: Config,
     search: String,
     show_sidebar: bool,
@@ -68,6 +65,7 @@ pub struct PartnerApp {
     palette: Option<Palette>,
     dialog: Option<Dialog>,
     status: String,
+    save_warning: Option<String>,
     last_activity: Instant,
     last_autosave: Instant,
     textures: HashMap<String, egui::TextureHandle>,
@@ -81,11 +79,15 @@ pub struct PartnerApp {
 impl PartnerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        Self::with_config(Config::load())
+    }
+
+    fn with_config(config: Config) -> Self {
         let (tx, rx) = channel();
         Self {
             screen: Screen::Welcome,
-            open: None,
-            config: Config::load(),
+            reset_text_edits: false,
+            config,
             search: String::new(),
             show_sidebar: true,
             show_preview: true,
@@ -97,6 +99,7 @@ impl PartnerApp {
             palette: None,
             dialog: None,
             status: String::new(),
+            save_warning: None,
             last_activity: Instant::now(),
             last_autosave: Instant::now(),
             textures: HashMap::new(),
@@ -159,22 +162,21 @@ impl PartnerApp {
 
     fn run_timers(&mut self) {
         let now = Instant::now();
-        if matches!(self.screen, Screen::Editor) {
-            let (autosave, autolock) = (
-                self.config.settings.autosave_seconds,
-                self.config.settings.autolock_minutes,
-            );
-            if autosave > 0
-                && self.open.as_ref().map(|o| o.dirty).unwrap_or(false)
-                && now.duration_since(self.last_autosave) > Duration::from_secs(autosave)
+        if let Screen::Editor(open) = &self.screen {
+            let settings = &self.config.settings;
+            if settings.autolock_minutes > 0
+                && now.duration_since(self.last_activity)
+                    >= Duration::from_secs(settings.autolock_minutes.saturating_mul(60))
             {
-                self.last_autosave = now;
-                self.do_save();
-            }
-            if autolock > 0
-                && now.duration_since(self.last_activity) > Duration::from_secs(autolock * 60)
-            {
+                // A lock handles dirty data itself. Do not retry a failing write
+                // twice or rotate a backup twice when both timers are due.
                 self.do_lock();
+            } else if open.dirty
+                && settings.autosave_seconds > 0
+                && now.duration_since(self.last_autosave)
+                    >= Duration::from_secs(settings.autosave_seconds)
+            {
+                self.do_save();
             }
         }
         if self.config.settings.check_updates && !updater::is_flatpak() && !self.update_running {
@@ -201,6 +203,9 @@ impl PartnerApp {
                 ui.heading(RichText::new(s.welcome_title).size(52.0));
                 ui.label(RichText::new(s.tagline).weak());
                 ui.label(RichText::new(s.welcome_hint).weak());
+                if !self.status.is_empty() {
+                    ui.colored_label(egui::Color32::LIGHT_RED, &self.status);
+                }
                 ui.add_space(24.0);
                 if ui
                     .add_sized([220.0, 36.0], egui::Button::new(s.new_file))
@@ -229,24 +234,63 @@ impl PartnerApp {
         });
     }
 
+    fn ui_locking(&mut self, ui: &mut egui::Ui) {
+        let Screen::Locking { step, .. } = &mut self.screen else {
+            return;
+        };
+        let mut finish = false;
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(90.0);
+                if matches!(step, LockStep::Retry) {
+                    ui.colored_label(egui::Color32::LIGHT_RED, strings().lock_failed);
+                    finish = ui.button(strings().retry).clicked();
+                } else {
+                    ui.heading(strings().locking);
+                    finish = matches!(step, LockStep::Save);
+                    *step = LockStep::Save;
+                }
+            });
+        });
+        if finish {
+            self.screen.finish_lock(self.config.settings.backups);
+        }
+        if !matches!(
+            self.screen,
+            Screen::Locking {
+                step: LockStep::Retry,
+                ..
+            }
+        ) {
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn ui_unlock(&mut self, ui: &mut egui::Ui) {
         let s = strings();
-        egui::Panel::top("mb").show(ui, |ui| self.menu_bar(ui, false));
+        let recovering = self.screen.must_recover();
+        if !recovering {
+            egui::Panel::top("mb").show(ui, |ui| self.menu_bar(ui, false));
+        }
         let mut acts: Vec<Action> = Vec::new();
-        if let Screen::Unlock {
+        if let Screen::Unlock(UnlockForm {
             path,
             pass,
             key,
             use_key,
             error,
             ..
-        } = &mut self.screen
+        }) = &mut self.screen
         {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.add_space(90.0);
                 ui.vertical_centered(|ui| {
                     ui.heading(format!("🔒 {}", s.unlock_title));
-                    ui.label(RichText::new(path.display().to_string()).weak());
+                    if recovering {
+                        ui.colored_label(egui::Color32::LIGHT_RED, s.recovery_notice);
+                    } else if let Some(name) = path.file_name() {
+                        ui.label(RichText::new(name.to_string_lossy()).weak());
+                    }
                     ui.add_space(8.0);
                     ui.label(RichText::new(s.unlock_hint).weak());
                     ui.add_space(12.0);
@@ -274,7 +318,7 @@ impl PartnerApp {
                         if ui.button(s.unlock).clicked() {
                             acts.push(Action::Unlock);
                         }
-                        if ui.button(s.back).clicked() {
+                        if !recovering && ui.button(s.back).clicked() {
                             acts.push(Action::CancelUnlock);
                         }
                     });
@@ -286,6 +330,16 @@ impl PartnerApp {
 
     fn ui_editor(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("menubar").show(ui, |ui| self.menu_bar(ui, true));
+        if let Some(message) = &self.save_warning {
+            egui::Panel::top("save_warning").show(ui, |ui| {
+                ui.colored_label(egui::Color32::LIGHT_RED, message);
+            });
+        }
+        if self.screen.editor().is_some_and(|o| o.read_only) {
+            egui::Panel::top("read_only").show(ui, |ui| {
+                ui.colored_label(egui::Color32::YELLOW, strings().read_only);
+            });
+        }
         if self.show_sidebar {
             egui::Panel::left("sidebar")
                 .resizable(true)
@@ -311,11 +365,17 @@ impl PartnerApp {
                 }
                 if in_editor {
                     ui.separator();
-                    if ui.button(s.save).clicked() {
+                    if ui
+                        .add_enabled(self.screen.can_edit(), egui::Button::new(s.save))
+                        .clicked()
+                    {
                         self.actions.push(Action::Save);
                         ui.close();
                     }
-                    if ui.button(s.save_as).clicked() {
+                    if ui
+                        .add_enabled(self.screen.can_edit(), egui::Button::new(s.save_as))
+                        .clicked()
+                    {
                         self.actions.push(Action::SaveAs);
                         ui.close();
                     }
@@ -332,24 +392,26 @@ impl PartnerApp {
                 }
             });
             if in_editor {
-                ui.menu_button(s.edit, |ui| {
-                    if ui.button(s.new_note).clicked() {
-                        self.actions.push(Action::NewNote);
-                        ui.close();
-                    }
-                    if ui.button(s.new_subnote).clicked() {
-                        self.actions.push(Action::NewSubNote);
-                        ui.close();
-                    }
-                    if ui.button(s.delete_selected).clicked() {
-                        self.actions.push(Action::DeleteSelected);
-                        ui.close();
-                    }
-                    if ui.button(s.paste_image).clicked() {
-                        self.actions.push(Action::PasteImage);
-                        ui.close();
-                    }
-                });
+                if self.screen.can_edit() {
+                    ui.menu_button(s.edit, |ui| {
+                        if ui.button(s.new_note).clicked() {
+                            self.actions.push(Action::NewNote);
+                            ui.close();
+                        }
+                        if ui.button(s.new_subnote).clicked() {
+                            self.actions.push(Action::NewSubNote);
+                            ui.close();
+                        }
+                        if ui.button(s.delete_selected).clicked() {
+                            self.actions.push(Action::DeleteSelected);
+                            ui.close();
+                        }
+                        if ui.button(s.paste_image).clicked() {
+                            self.actions.push(Action::PasteImage);
+                            ui.close();
+                        }
+                    });
+                }
                 ui.menu_button(s.view, |ui| {
                     if ui.button(s.toggle_preview).clicked() {
                         self.actions.push(Action::TogglePreview);
@@ -381,7 +443,10 @@ impl PartnerApp {
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         let s = strings();
         ui.horizontal(|ui| {
-            if ui.button(s.new_note).clicked() {
+            if ui
+                .add_enabled(self.screen.can_edit(), egui::Button::new(s.new_note))
+                .clicked()
+            {
                 self.actions.push(Action::NewNote);
             }
         });
@@ -392,13 +457,14 @@ impl PartnerApp {
         );
         ui.separator();
         egui::ScrollArea::vertical().show(ui, |ui| {
-            if let Some(open) = &mut self.open {
+            if let Screen::Editor(open) = &mut self.screen {
                 let mut ctx = tree::TreeCtx {
                     doc: &mut open.doc,
                     selected: &mut open.selected,
                     renaming: &mut self.renaming,
                     search: &self.search,
                     dirty: &mut open.dirty,
+                    read_only: open.read_only,
                     actions: &mut self.tree_actions,
                 };
                 tree::render_tree(ui, &mut ctx);
@@ -412,7 +478,7 @@ impl PartnerApp {
             if ui.small_button("🔒").on_hover_text(s.lock_now).clicked() {
                 self.actions.push(Action::Lock);
             }
-            if let Some(open) = &self.open {
+            if let Screen::Editor(open) = &self.screen {
                 ui.label(RichText::new(open.path.display().to_string()).small());
                 if open.dirty {
                     ui.label(
@@ -483,13 +549,13 @@ impl PartnerApp {
             _ => {}
         }
         let Self {
-            open,
+            screen,
             show_preview,
             textures,
             last_cursor,
             ..
         } = self;
-        let Some(open) = open else {
+        let Screen::Editor(open) = screen else {
             ui.centered_and_justified(|ui| {
                 ui.label(s.no_file_open);
             });
@@ -505,8 +571,18 @@ impl PartnerApp {
             });
             return;
         }
+        let body = &open.doc.nodes[&id].body;
+        if open.read_only {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if *show_preview {
+                    editor::render_markdown(ui, body, &open.doc, textures);
+                } else {
+                    ui.monospace(body);
+                }
+            });
+            return;
+        }
         if *show_preview {
-            let body = open.doc.nodes[&id].body.clone();
             egui::Panel::right("preview")
                 .resizable(true)
                 .default_size(380.0)
@@ -515,7 +591,7 @@ impl PartnerApp {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            editor::render_markdown(ui, &body, &open.doc, textures);
+                            editor::render_markdown(ui, body, &open.doc, textures);
                         });
                 });
         }
@@ -525,7 +601,7 @@ impl PartnerApp {
     fn render_overlays(&mut self, ctx: &egui::Context) {
         let mut oa: Vec<OverlayAction> = Vec::new();
         if let Some(sw) = &mut self.switcher {
-            let nodes: Vec<(NodeId, String)> = match &self.open {
+            let nodes: Vec<(NodeId, String)> = match self.screen.editor() {
                 Some(o) => o
                     .doc
                     .all_node_ids()
@@ -549,7 +625,7 @@ impl PartnerApp {
         for a in oa {
             match a {
                 OverlayAction::SelectNode(id) => {
-                    if let Some(open) = &mut self.open {
+                    if let Screen::Editor(open) = &mut self.screen {
                         open.selected = id;
                     }
                 }
@@ -603,6 +679,43 @@ impl PartnerApp {
         }
     }
 
+    fn clear_session_ui(&mut self) {
+        self.search.zeroize();
+        self.textures.clear();
+        self.last_cursor = None;
+        self.renaming = None;
+        self.switcher = None;
+        self.palette = None;
+        self.dialog = None;
+        self.tree_actions.clear();
+        self.actions.clear();
+        self.status.clear();
+        self.save_warning = None;
+        self.reset_text_edits = true;
+    }
+
+    fn enter_editor(&mut self) {
+        self.clear_session_ui();
+        let Screen::Editor(open) = &self.screen else {
+            return;
+        };
+        self.config.add_recent(open.path.clone());
+        self.last_activity = Instant::now();
+        self.last_autosave = self.last_activity;
+        if open.dirty {
+            self.save_warning = Some(strings().recovered.into());
+        }
+    }
+
+    // Every operation that could replace the editor or end the process uses
+    // this gate. A failed write always leaves the dirty document and its lock.
+    fn prepare_to_leave(&mut self) -> bool {
+        if self.screen.must_recover() {
+            return false;
+        }
+        !self.screen.editor().is_some_and(|o| o.dirty) || self.do_save()
+    }
+
     fn do_create_document(&mut self) {
         let Some(Dialog::New(form)) = &mut self.dialog else {
             return;
@@ -615,35 +728,20 @@ impl PartnerApp {
             form.error = Some(strings().passphrases_mismatch.to_string());
             return;
         }
-        let title = form.title.clone();
         let path = form.path.clone().unwrap();
-        let pass = (*form.pass1).clone();
+        let title = form.title.clone();
         let armor = form.armor;
-        let backups = self.config.settings.backups;
-        let doc = Document::new(title);
-        let creds = vec![Credential::passphrase(pass)];
-        let result = encrypt_document(&doc, &creds, armor)
-            .and_then(|data| storage::save_atomic(&path, &data, backups))
-            .and_then(|_| storage::acquire_lock(&path));
-        match result {
-            Ok(lock) => {
-                let selected = doc
-                    .all_node_ids()
-                    .into_iter()
-                    .next()
-                    .unwrap_or(doc.meta.root);
-                self.config.add_recent(path.clone());
-                self.open = Some(OpenDoc {
-                    path,
-                    doc,
-                    creds,
-                    dirty: false,
-                    selected,
-                    lock,
-                });
-                self.screen = Screen::Editor;
-                self.dialog = None;
-                self.status.clear();
+        let credential = Credential::passphrase((*form.pass1).clone());
+        if !self.prepare_to_leave() {
+            if let Some(Dialog::New(form)) = &mut self.dialog {
+                form.error = self.save_warning.clone();
+            }
+            return;
+        }
+        match OpenDoc::create(path, title, credential, armor, self.config.settings.backups) {
+            Ok(open) => {
+                self.screen = Screen::Editor(open);
+                self.enter_editor();
             }
             Err(e) => {
                 if let Some(Dialog::New(form)) = &mut self.dialog {
@@ -654,153 +752,91 @@ impl PartnerApp {
     }
 
     fn do_open_path(&mut self, path: PathBuf) {
-        if !path.exists() {
-            self.status = format!("not found: {}", path.display());
+        if self.screen.must_recover() || self.screen.editor().is_some_and(|o| o.path == path) {
             return;
         }
-        match storage::acquire_lock(&path) {
-            Ok(lock) => {
-                self.config.add_recent(path.clone());
-                self.screen = Screen::Unlock {
-                    path,
-                    lock,
-                    pass: Zeroizing::new(String::new()),
-                    key: Zeroizing::new(String::new()),
-                    use_key: false,
-                    error: None,
-                };
+        if !path.exists() {
+            self.status = strings().not_found.into();
+            return;
+        }
+        match UnlockForm::open(path) {
+            Ok(form) => {
+                if self.prepare_to_leave() {
+                    self.clear_session_ui();
+                    self.screen = Screen::Unlock(form);
+                }
             }
             Err(e) => self.status = e.to_string(),
         }
     }
 
     fn do_unlock(&mut self) {
-        let Screen::Unlock {
-            path,
-            lock,
-            pass,
-            key,
-            use_key,
-            ..
-        } = std::mem::replace(&mut self.screen, Screen::Welcome)
-        else {
-            return;
-        };
-        let creds = if use_key {
-            vec![Credential::key((*key).trim().to_string())]
-        } else {
-            vec![Credential::passphrase((*pass).clone())]
-        };
-        let result = storage::load(&path).and_then(|data| decrypt_document(&data, &creds));
-        match result {
-            Ok(doc) => {
-                let selected = doc
-                    .all_node_ids()
-                    .into_iter()
-                    .next()
-                    .unwrap_or(doc.meta.root);
-                self.config.add_recent(path.clone());
-                self.status = format!("Unlocked {}", path.display());
-                self.open = Some(OpenDoc {
-                    path,
-                    doc,
-                    creds,
-                    dirty: false,
-                    selected,
-                    lock,
-                });
-                self.screen = Screen::Editor;
-            }
-            Err(e) => {
-                let msg = match &e {
-                    partner_core::Error::BadCredentials => strings().wrong_credentials.to_string(),
-                    other => other.to_string(),
-                };
-                self.screen = Screen::Unlock {
-                    path,
-                    lock,
-                    pass: Zeroizing::new(String::new()),
-                    key: Zeroizing::new(String::new()),
-                    use_key,
-                    error: Some(msg),
-                };
+        if matches!(self.screen, Screen::Unlock(_)) {
+            self.screen.unlock();
+            self.reset_text_edits = true;
+            if matches!(self.screen, Screen::Editor(_)) {
+                self.enter_editor();
             }
         }
     }
 
     fn do_lock(&mut self) {
-        if let Some(open) = self.open.take() {
-            let path = open.path.clone();
-            self.screen = Screen::Unlock {
-                path,
-                lock: open.lock,
-                pass: Zeroizing::new(String::new()),
-                key: Zeroizing::new(String::new()),
-                use_key: false,
-                error: None,
-            };
-            self.renaming = None;
-            self.switcher = None;
-            self.palette = None;
-            self.dialog = None;
-            self.status = strings().locked_msg.to_string();
+        if matches!(self.screen, Screen::Editor(_)) {
+            self.clear_session_ui();
+            self.screen.begin_lock();
         }
     }
 
-    fn do_save(&mut self) {
-        let Some(open) = &self.open else {
-            return;
+    fn do_save(&mut self) -> bool {
+        let Screen::Editor(open) = &mut self.screen else {
+            return false;
         };
-        let path = open.path.clone();
-        let armor = self.config.settings.armor;
-        let backups = self.config.settings.backups;
-        let result = encrypt_document(&open.doc, &open.creds, armor)
-            .and_then(|data| storage::save_atomic(&path, &data, backups));
+        let result = open.save(self.config.settings.backups);
+        self.record_save(result)
+    }
+
+    fn record_save(&mut self, result: partner_core::Result<()>) -> bool {
+        self.last_autosave = Instant::now();
         match result {
             Ok(()) => {
-                if let Some(open) = &mut self.open {
-                    open.dirty = false;
-                }
-                self.status = format!("{} {}", strings().saved, path.display());
+                self.save_warning = None;
+                self.status = strings().saved.into();
+                true
             }
-            Err(e) => self.status = format!("Save error: {e}"),
+            Err(e) => {
+                self.status.clear();
+                self.save_warning = Some(format!("{} {e}", strings().save_error));
+                false
+            }
         }
     }
 
     fn do_save_as(&mut self) {
-        let Some(open) = &self.open else {
-            return;
-        };
-        let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = rfd::FileDialog::new()
             .add_filter("Partner", &["partner"])
             .set_file_name("mission.partner")
             .save_file()
-        else {
-            return;
-        };
-        let armor = self.config.settings.armor;
-        let backups = self.config.settings.backups;
-        let result = encrypt_document(&open.doc, &open.creds, armor)
-            .and_then(|data| storage::save_atomic(&path, &data, backups))
-            .and_then(|_| storage::acquire_lock(&path));
-        match result {
-            Ok(lock) => {
-                let open = self.open.as_mut().unwrap();
-                open.lock = lock;
-                open.path = path.clone();
-                open.dirty = false;
+        {
+            let Screen::Editor(open) = &mut self.screen else {
+                return;
+            };
+            let result = open.save_as(path.clone(), self.config.settings.backups);
+            if self.record_save(result) {
                 self.config.add_recent(path);
-                self.status = strings().saved.to_string();
             }
-            Err(e) => self.status = format!("Save error: {e}"),
         }
     }
 
     fn execute_tree_actions(&mut self) {
         for ta in std::mem::take(&mut self.tree_actions) {
-            let Some(open) = &mut self.open else {
+            let Screen::Editor(open) = &mut self.screen else {
                 continue;
             };
+            if open.read_only
+                && !matches!(ta, TreeAction::Select(_) | TreeAction::ToggleCollapse(_))
+            {
+                continue;
+            }
             match ta {
                 TreeAction::Select(id) => open.selected = id,
                 TreeAction::NewChild(parent) => {
@@ -838,9 +874,28 @@ impl PartnerApp {
 
     fn execute_actions(&mut self, ctx: &egui::Context) {
         for a in std::mem::take(&mut self.actions) {
+            if self.screen.must_recover() && !matches!(a, Action::Unlock) {
+                continue;
+            }
+            if !self.screen.can_edit()
+                && matches!(
+                    a,
+                    Action::Save
+                        | Action::SaveAs
+                        | Action::NewNote
+                        | Action::NewSubNote
+                        | Action::DeleteSelected
+                        | Action::PasteImage
+                )
+            {
+                continue;
+            }
             match a {
                 Action::NewDocument => {
-                    self.dialog = Some(Dialog::New(overlays::NewDocForm::default()));
+                    self.dialog = Some(Dialog::New(overlays::NewDocForm {
+                        armor: self.config.settings.armor,
+                        ..Default::default()
+                    }));
                 }
                 Action::OpenDocument => {
                     if let Some(p) = rfd::FileDialog::new()
@@ -851,22 +906,27 @@ impl PartnerApp {
                     }
                 }
                 Action::OpenRecent(p) => self.do_open_path(p),
-                Action::Save => self.do_save(),
+                Action::Save => {
+                    self.do_save();
+                }
                 Action::SaveAs => self.do_save_as(),
                 Action::Lock => self.do_lock(),
                 Action::Quit => {
-                    if self.open.as_ref().map(|o| o.dirty).unwrap_or(false) {
-                        self.do_save();
+                    if self.prepare_to_leave() {
+                        self.config.save();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        return;
                     }
-                    self.config.save();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 Action::Unlock => self.do_unlock(),
                 Action::CancelUnlock => {
-                    self.screen = Screen::Welcome;
+                    if matches!(self.screen, Screen::Unlock(_)) {
+                        self.clear_session_ui();
+                        self.screen = Screen::Welcome;
+                    }
                 }
                 Action::NewNote => {
-                    if let Some(open) = &mut self.open {
+                    if let Screen::Editor(open) = &mut self.screen {
                         let root = open.doc.meta.root;
                         let id = open.doc.create_node(root, "New note");
                         open.selected = id;
@@ -875,7 +935,7 @@ impl PartnerApp {
                     }
                 }
                 Action::NewSubNote => {
-                    if let Some(open) = &mut self.open {
+                    if let Screen::Editor(open) = &mut self.screen {
                         let parent = open.selected;
                         let id = open.doc.create_node(parent, "New sub-note");
                         open.selected = id;
@@ -884,7 +944,7 @@ impl PartnerApp {
                     }
                 }
                 Action::DeleteSelected => {
-                    if let Some(open) = &mut self.open {
+                    if let Screen::Editor(open) = &mut self.screen {
                         let id = open.selected;
                         if id != open.doc.meta.root {
                             open.doc.remove_node(id);
@@ -896,7 +956,7 @@ impl PartnerApp {
                 Action::TogglePreview => self.show_preview = !self.show_preview,
                 Action::ToggleSidebar => self.show_sidebar = !self.show_sidebar,
                 Action::OpenSwitcher => {
-                    if matches!(self.screen, Screen::Editor) {
+                    if matches!(self.screen, Screen::Editor(_)) {
                         self.palette = None;
                         self.switcher = Some(Switcher {
                             filter: String::new(),
@@ -916,7 +976,7 @@ impl PartnerApp {
                 Action::OpenSettings => self.dialog = Some(Dialog::Settings),
                 Action::OpenAbout => self.dialog = Some(Dialog::About),
                 Action::PasteImage => {
-                    if let Some(open) = &mut self.open {
+                    if let Screen::Editor(open) = &mut self.screen {
                         let id = open.selected;
                         match editor::paste_image(&mut open.doc, id) {
                             Ok(_) => {
@@ -954,8 +1014,11 @@ impl PartnerApp {
                             continue;
                         }
                         if cfg!(windows) {
-                            if updater::install_and_restart(&path).is_ok() {
+                            if self.prepare_to_leave()
+                                && updater::install_and_restart(&path).is_ok()
+                            {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                return;
                             }
                         } else {
                             self.status = format!("Downloaded to {}", path.display());
@@ -966,23 +1029,56 @@ impl PartnerApp {
             }
         }
     }
+
+    fn finish_frame(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.prepare_to_leave() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        if std::mem::take(&mut self.reset_text_edits) {
+            ctx.data_mut(|d| d.remove_by_type::<egui::text_edit::TextEditState>());
+            ctx.request_repaint();
+        }
+    }
 }
 
 impl eframe::App for PartnerApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.run_timers();
+        // eframe skips ui() entirely while minimized or occluded.
+        if ctx.input(|i| i.viewport().visible() == Some(false)) {
+            if matches!(
+                self.screen,
+                Screen::Locking {
+                    step: LockStep::Mask | LockStep::Save,
+                    ..
+                }
+            ) {
+                self.screen.finish_lock(self.config.settings.backups);
+            }
+            self.finish_frame(ctx);
+        }
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_activity(ui);
-        self.handle_shortcuts(ui);
+        if !self.screen.must_recover() {
+            self.handle_shortcuts(ui);
+        }
         self.drain_update_msgs();
-        self.run_timers();
         match &mut self.screen {
             Screen::Welcome => self.ui_welcome(ui),
-            Screen::Unlock { .. } => self.ui_unlock(ui),
-            Screen::Editor => self.ui_editor(ui),
+            Screen::Unlock(_) => self.ui_unlock(ui),
+            Screen::Locking { .. } => self.ui_locking(ui),
+            Screen::Editor(_) => self.ui_editor(ui),
         }
         let ctx = ui.ctx().clone();
         self.render_overlays(&ctx);
         self.execute_tree_actions();
         self.execute_actions(&ctx);
-        ctx.request_repaint_after(Duration::from_secs(1));
+        self.finish_frame(&ctx);
     }
 }
+
+#[cfg(test)]
+mod tests;

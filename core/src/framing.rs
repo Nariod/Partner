@@ -1,4 +1,5 @@
 use crate::{model::Document, Error, Result};
+use zeroize::Zeroizing;
 
 pub const MAGIC: &[u8; 7] = b"PARTNER";
 pub const FORMAT_VERSION: u8 = 1;
@@ -6,7 +7,7 @@ pub const FORMAT_VERSION: u8 = 1;
 const ZSTD_LEVEL: i32 = 6;
 
 pub fn frame(doc: &Document) -> Result<Vec<u8>> {
-    let plain = postcard::to_allocvec(doc)?;
+    let plain = Zeroizing::new(postcard::to_allocvec(doc)?);
     let mut out = Vec::with_capacity(plain.len() / 2 + 16);
     out.extend_from_slice(MAGIC);
     out.push(FORMAT_VERSION);
@@ -24,7 +25,7 @@ pub fn unframe(bytes: &[u8]) -> Result<Document> {
             "unsupported payload version {version}"
         )));
     }
-    let plain = zstd::decode_all(&bytes[8..])?;
+    let plain = Zeroizing::new(zstd::decode_all(&bytes[8..])?);
     let doc: Document = postcard::from_bytes(&plain)?;
     Ok(doc)
 }

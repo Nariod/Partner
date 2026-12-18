@@ -5,8 +5,8 @@
 Partner takes the best of CherryTree (one encrypted file per mission) and
 Obsidian (fast, pleasant note-taking): every mission lives in a single
 `.partner` file, encrypted with the [age](https://age-encryption.org/v1)
-format, so the file can travel anywhere (USB key, cloud sync, email) and
-stay unreadable without the passphrase or key.
+format. Edit on a local disk and use your organization’s approved channels
+for backups and transfers. Keep an independent encrypted backup.
 
 - Linux (native binary or **Flatpak**) and Windows (MSI).
 - Pure Rust, egui UI, no telemetry, no accounts, no cloud.
@@ -19,11 +19,11 @@ stay unreadable without the passphrase or key.
   rename, search), Markdown editor with live preview split view.
 - Screenshots pasted from the clipboard are embedded **inside the encrypted
   file** (`partner://blob/…`).
-- Encryption: age v1 — passphrase (scrypt) **or** X25519 key(s) (age1…).
-  Interoperable with the `age` / `rage` CLIs.
-- Auto-lock after inactivity (plaintext wiped from memory, passphrase never
-  stored), atomic saves, 5 rotating encrypted backups, `0600` permissions,
-  single-instance file lock.
+- Create passphrase-protected files (scrypt). Open existing age v1 files
+  with a passphrase or an X25519 key. Files with multiple recipients open
+  read-only to preserve access for all recipients.
+- Auto-lock after inactivity, atomic saves, 5 rotating encrypted backups
+  by default, `0600` permissions on Unix, single-instance file lock.
 - Shortcuts: `Ctrl+P` quick switcher, `Ctrl+Shift+P` command palette,
   `Ctrl+S` save, `Ctrl+L` lock, `Ctrl+E` toggle preview.
 - In-app updater for native builds (checks GitHub Releases, verifies
@@ -71,14 +71,29 @@ The release workflow also builds an MSI (WiX) — see
 ## Usage
 
 1. **File → New encrypted file**: pick a location (`mission.partner`), set a
-   strong passphrase (or generate an age keypair from **Help → About** and
-   use the secret key at unlock time).
+   strong passphrase and keep it in an approved password manager. For an
+   existing key-encrypted file, select the key option at unlock time.
 2. Create notes in the left tree, write Markdown, paste screenshots (🖼 or
    **Edit → Paste image**).
 3. `Ctrl+S` saves (also auto-saves every 30 s); the app auto-locks after 10
    min idle (configurable in Settings).
 4. The `.partner` file can be opened with `rage -d -i key.txt mission.partner`
    too — the format is standard age around a documented payload.
+
+## Saving and recovering work
+
+Partner saves changes before switching documents or quitting normally. If
+writing fails, the current document stays open. Use **Save as…** to choose a
+writable location. The existing document stays locked until the copy succeeds.
+The ASCII armor setting in Settings is a default for new files. Existing
+documents retain their encoding across saves.
+
+Manual and automatic lock hide the editor and save pending changes. If the
+write fails after encryption, Partner keeps the encrypted draft in memory
+and requires you to unlock it before leaving. Unlock with the same credential
+and save the recovered draft immediately. **Do not force quit or restart the
+computer.** In-memory recovery cannot survive process termination or power loss.
+If encryption itself fails, the editor stays hidden and Partner offers a retry.
 
 ## Roadmap
 
