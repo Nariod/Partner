@@ -46,12 +46,20 @@ pub fn parse_x25519_identity(s: &str) -> Result<age::x25519::Identity> {
         .map_err(|_| Error::Format("invalid age secret key (expected AGE-SECRET-KEY-1...)".into()))
 }
 
+#[expect(
+    deprecated,
+    reason = "Partner v1 accepts existing age1 X25519 public keys"
+)]
 pub fn parse_x25519_recipient(s: &str) -> Result<age::x25519::Recipient> {
     s.trim()
         .parse()
         .map_err(|_| Error::Format("invalid age public key (expected age1...)".into()))
 }
 
+#[expect(
+    deprecated,
+    reason = "Changing the generated key format requires a coordinated reader and UI migration"
+)]
 pub fn generate_keypair() -> (age::x25519::Identity, age::x25519::Recipient) {
     let id = age::x25519::Identity::generate();
     let rec = id.to_public();
