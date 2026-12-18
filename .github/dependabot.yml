@@ -1,0 +1,20 @@
+version: 2
+updates:
+  # Zero disables routine version PRs. Security fixes are triggered by
+  # Dependabot alerts independently of this mandatory schedule.
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 0
+    groups:
+      cargo-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  # Changes to CI or release actions always need human review.
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
