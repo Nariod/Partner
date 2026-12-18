@@ -1,6 +1,11 @@
 use crate::{framing, model::Document, Error, Result};
 use age::secrecy::{ExposeSecret, SecretString};
-use std::io::{Read, Write};
+use age_core::format::{FileKey, Stanza};
+use std::{
+    cell::Cell,
+    io::{Read, Write},
+};
+use zeroize::Zeroizing;
 
 #[derive(Clone)]
 pub enum Credential {
@@ -76,7 +81,7 @@ pub fn encrypt_document(doc: &Document, creds: &[Credential], armor: bool) -> Re
             "age does not allow mixing a passphrase with key recipients in one file; use either a passphrase or age key(s)".into(),
         ));
     }
-    let payload = framing::frame(doc)?;
+    let payload = Zeroizing::new(framing::frame(doc)?);
     let mut recipients: Vec<Box<dyn age::Recipient>> = Vec::with_capacity(creds.len());
     for c in creds {
         recipients.push(c.recipient()?);
@@ -98,11 +103,60 @@ pub fn encrypt_document(doc: &Document, creds: &[Credential], armor: bool) -> Re
 }
 
 pub fn decrypt_document(data: &[u8], creds: &[Credential]) -> Result<Document> {
-    let payload = decrypt_payload(data, creds)?;
-    framing::unframe(&payload)
+    Ok(open_document(data, creds)?.document)
+}
+
+/// Properties of the original envelope that the editor must respect on save.
+pub struct OpenedDocument {
+    pub document: Document,
+    pub armored: bool,
+    pub read_only: bool,
+}
+
+pub fn open_document(data: &[u8], creds: &[Credential]) -> Result<OpenedDocument> {
+    let policy = RecipientCheck::default();
+    let payload = Zeroizing::new(read_payload(data, creds, &policy)?);
+    Ok(OpenedDocument {
+        document: framing::unframe(&payload)?,
+        armored: data.starts_with(b"-----BEGIN AGE"),
+        read_only: !policy.single_recipient.get(),
+    })
+}
+
+// age does not reveal the other recipients' public keys to the reader. Observe
+// the typed header via age's Identity hook and leave decryption to age. Only a
+// single supported recipient can be reconstructed from the unlocking secret.
+#[derive(Default)]
+struct RecipientCheck {
+    single_recipient: Cell<bool>,
+}
+
+impl age::Identity for RecipientCheck {
+    fn unwrap_stanza(&self, _: &Stanza) -> Option<std::result::Result<FileKey, age::DecryptError>> {
+        None
+    }
+
+    fn unwrap_stanzas(
+        &self,
+        stanzas: &[Stanza],
+    ) -> Option<std::result::Result<FileKey, age::DecryptError>> {
+        // age adds a random, non-recipient padding stanza to key-based files.
+        let mut recipients = stanzas.iter().filter(|s| !s.tag.ends_with("-grease"));
+        self.single_recipient.set(
+            matches!(
+                recipients.next().map(|s| s.tag.as_str()),
+                Some("X25519" | "scrypt")
+            ) && recipients.next().is_none(),
+        );
+        None
+    }
 }
 
 pub fn decrypt_payload(data: &[u8], creds: &[Credential]) -> Result<Vec<u8>> {
+    read_payload(data, creds, &RecipientCheck::default())
+}
+
+fn read_payload(data: &[u8], creds: &[Credential], policy: &RecipientCheck) -> Result<Vec<u8>> {
     if data.is_empty() {
         return Err(Error::Format("empty file".into()));
     }
@@ -120,7 +174,10 @@ pub fn decrypt_payload(data: &[u8], creds: &[Credential]) -> Result<Vec<u8>> {
         identities.push(c.identity()?);
     }
     let mut reader = decryptor
-        .decrypt(identities.iter().map(|i| i.as_ref()))
+        .decrypt(
+            std::iter::once(policy as &dyn age::Identity)
+                .chain(identities.iter().map(|i| i.as_ref())),
+        )
         .map_err(|e| match e {
             age::DecryptError::NoMatchingKeys => Error::BadCredentials,
             other => Error::Decrypt(other),
