@@ -53,6 +53,21 @@ Document {
   rejected; the magic guards against opening non-Partner age files by
   accident.
 
+## Saving and recovering work
+
+Partner saves changes before switching documents or quitting normally. If
+writing fails, the current document stays open. Use **Save as…** to choose a
+writable location. Partner keeps the original file lock until the copy succeeds.
+The ASCII armor setting in Settings is a default for new files. Existing
+documents retain their encoding across saves.
+
+Manual and automatic lock hide the editor and save pending changes. If the
+write fails after encryption, Partner keeps the encrypted draft in memory
+and requires you to unlock it before leaving. Unlock with the same credential
+and save the recovered draft immediately. **Do not force quit or restart the
+computer.** In-memory recovery cannot survive process termination or power loss.
+If encryption itself fails, the editor stays hidden and Partner offers a retry.
+
 ## Sibling files created next to a `.partner` file
 
 - `<file>.partner.lock` — lock file (flock / LockFileEx) preventing two

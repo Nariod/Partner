@@ -23,9 +23,11 @@
 | Clipboard screenshots | pasted images go to RAM then into the encrypted document as blobs; never written in clear |
 | Tampered update (Windows/native builds) | update fetched over HTTPS from GitHub Releases API, **SHA-256 verified against the published `checksums.txt`** before install; Flatpak builds have **no network permission** and update via the system package manager; code-signing of installers is planned (v2) |
 | Malicious dependency / vulnerable crate | CI runs `cargo-deny` (advisories + license policy) and gitleaks on every PR; `Cargo.lock` committed |
-| Supply-chain on CI | all workflows pin `permissions: contents: read` (release: `contents: write`), use GitHub-hosted runners, no third-party actions except well-known ones (dtolnay/rust-toolchain, gitleaks, codeql, softprops/action-gh-release) |
+| Supply-chain on CI | CI uses read-only repository contents. The release workflow and the isolated [dependency merge job](../SECURITY.md#dependency-updates) can write to the repository. Review workflow changes before merging. |
 
 ## Session recovery and residual data
+
+See [recovery instructions](FORMAT.md#saving-and-recovering-work) before quitting after a save error.
 
 - On an ordinary save error, Partner keeps the editor open and displays a
   warning. On a lock-time write error it retains an encrypted draft in the
