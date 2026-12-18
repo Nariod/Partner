@@ -14,6 +14,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  policy:
+    name: dependency policy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s .github/scripts
+
   fmt:
     name: fmt
     runs-on: ubuntu-latest
@@ -32,7 +41,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
 
   test:
     name: test (${{ matrix.os }})
@@ -55,7 +64,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
-      - run: cargo deny check
+      - run: cargo deny --locked check
 
   gitleaks:
     name: gitleaks (secret scan)
@@ -83,7 +92,7 @@ jobs:
       - uses: github/codeql-action/init@v3
         with:
           languages: rust
-      - run: cargo build --workspace --all-targets
+      - run: cargo build --workspace --locked --all-targets
       - uses: github/codeql-action/analyze@v3
 
   build:
