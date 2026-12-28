@@ -18,6 +18,7 @@ pub struct TreeCtx<'a> {
     pub renaming: &'a mut Option<NodeId>,
     pub search: &'a str,
     pub dirty: &'a mut bool,
+    pub read_only: bool,
     pub actions: &'a mut Vec<TreeAction>,
 }
 
@@ -82,10 +83,10 @@ fn render_node(ui: &mut egui::Ui, ctx: &mut TreeCtx, id: NodeId, depth: usize) {
             let out = egui::TextEdit::singleline(&mut node.title)
                 .desired_width(140.0)
                 .show(ui);
+            *ctx.dirty |= out.response.changed();
             let done = out.response.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter));
             if done {
                 *ctx.renaming = None;
-                *ctx.dirty = true;
             }
             out.response.response
         } else {
@@ -95,6 +96,9 @@ fn render_node(ui: &mut egui::Ui, ctx: &mut TreeCtx, id: NodeId, depth: usize) {
             }
             r
         };
+        if ctx.read_only {
+            return;
+        }
         resp.dnd_set_drag_payload(id);
         if resp.hovered() && resp.dnd_hover_payload::<NodeId>().is_some() {
             ui.painter().rect_stroke(

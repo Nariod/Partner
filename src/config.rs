@@ -25,6 +25,8 @@ impl Default for Settings {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Config {
+    #[serde(skip)]
+    location: Option<PathBuf>,
     pub recent: Vec<PathBuf>,
     #[serde(default)]
     pub settings: Settings,
@@ -40,16 +42,18 @@ impl Config {
         let Some(p) = Self::path() else {
             return Self::default();
         };
-        std::fs::read(&p)
+        let mut config: Self = std::fs::read(&p)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        config.location = Some(p);
+        config
     }
 
     pub fn save(&self) {
-        if let Some(p) = Self::path() {
+        if let Some(p) = &self.location {
             if let Ok(b) = serde_json::to_vec_pretty(self) {
-                let _ = write_private_file(&p, &b);
+                let _ = write_private_file(p, &b);
             }
         }
     }

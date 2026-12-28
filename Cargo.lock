@@ -3258,6 +3258,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "tempfile",
  "ureq",
  "zeroize",
 ]
@@ -3267,6 +3268,7 @@ name = "partner-core"
 version = "0.1.0"
 dependencies = [
  "age",
+ "age-core",
  "getrandom 0.4.3",
  "postcard",
  "serde",

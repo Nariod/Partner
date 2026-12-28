@@ -10,7 +10,6 @@ rust-version = "1.89"
 license = "AGPL-3.0-only"
 description = "Partner — encrypted single-file hierarchical notes for security auditors"
 repository = "https://github.com/Nariod/Partner"
-homepage = "https://github.com/Nariod/Partner"
 keywords = ["notes", "encryption", "age", "security", "audit"]
 categories = ["text-editors"]
 
@@ -27,6 +26,9 @@ directories = "6"
 zeroize = { version = "1", features = ["derive"] }
 getrandom = "0.4"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [profile.release]
 lto = "thin"
