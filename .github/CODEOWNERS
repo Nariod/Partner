@@ -1,0 +1,9 @@
+* @Nariod
+
+.github/workflows/ @Nariod
+deny.toml @Nariod
+SECURITY.md @Nariod
+docs/THREAT_MODEL.md @Nariod
+docs/SECURITY_AUDIT.md @Nariod
+core/ @Nariod
+packaging/ @Nariod

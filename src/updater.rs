@@ -26,6 +26,21 @@ pub enum UpdateState {
     Error(String),
 }
 
+const ALLOWED_DOWNLOAD_HOSTS: [&str; 3] = [
+    "github.com",
+    "objects.githubusercontent.com",
+    "codeload.github.com",
+];
+
+fn host_allowed(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.split(':').next().unwrap_or("");
+    ALLOWED_DOWNLOAD_HOSTS.contains(&host)
+}
+
 pub fn is_flatpak() -> bool {
     Path::new("/.flatpak-info").exists() || std::env::var_os("FLATPAK_ID").is_some()
 }
@@ -84,6 +99,11 @@ pub fn download_update(release: &Release, tx: Sender<UpdateMsg>) {
             .ok_or_else(|| format!("no asset ending with {suffix} in release {version}"))?;
         let asset_name = asset.name.clone();
         let asset_url = asset.browser_download_url.clone();
+        if !host_allowed(&asset_url) {
+            return Err(format!(
+                "refusing to download from non-GitHub host in {asset_url}"
+            ));
+        }
         let expected = expected_checksum(release, &asset_name)?;
         let agent = agent();
         let mut resp = agent.get(&asset_url).call().map_err(|e| e.to_string())?;
@@ -108,6 +128,9 @@ pub fn download_update(release: &Release, tx: Sender<UpdateMsg>) {
 
 fn expected_checksum(release: &Release, asset_name: &str) -> Result<String, String> {
     if let Some(cs) = update::find_asset(release, "checksums.txt") {
+        if !host_allowed(&cs.browser_download_url) {
+            return Err("refusing to fetch checksums from non-GitHub host".into());
+        }
         let agent = agent();
         let mut resp = agent
             .get(&cs.browser_download_url)
@@ -124,6 +147,9 @@ fn expected_checksum(release: &Release, asset_name: &str) -> Result<String, Stri
         return Err(format!("no checksum entry for {asset_name}"));
     }
     if let Some(sha) = update::find_asset(release, &format!("{asset_name}.sha256")) {
+        if !host_allowed(&sha.browser_download_url) {
+            return Err("refusing to fetch checksum from non-GitHub host".into());
+        }
         let agent = agent();
         let mut resp = agent
             .get(&sha.browser_download_url)

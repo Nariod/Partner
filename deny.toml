@@ -6,6 +6,12 @@ version = 2
 yanked = "deny"
 unmaintained = "workspace"
 unsound = "workspace"
+ignore = [
+    # zbus < 6.9.0 local D-Bus DoS via the AT-SPI accessibility bridge (CVSS AV:L, no
+    # confidentiality/integrity impact). atspi 0.30 still pins zbus ^5, so no patched version
+    # is reachable; the Flatpak build exposes no a11y bus. Re-evaluate on every atspi/zbus upgrade.
+    "RUSTSEC-2026-0724",
+]
 
 [licenses]
 allow = [

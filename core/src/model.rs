@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use zeroize::Zeroize;
 
 pub type NodeId = u64;
 
@@ -29,6 +30,18 @@ pub struct Node {
     pub title: String,
     pub body: String,
     pub collapsed: bool,
+}
+
+impl Drop for Document {
+    fn drop(&mut self) {
+        for n in self.nodes.values_mut() {
+            n.title.zeroize();
+            n.body.zeroize();
+        }
+        for b in self.blobs.values_mut() {
+            b.data.zeroize();
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
