@@ -1,93 +1,107 @@
+<img src="packaging/icons/io.github.Nariod.Partner.svg" alt="" width="80" align="right">
+
 # Partner
 
-**Encrypted single-file hierarchical notes, built for security auditors.**
+**Encrypted audit notes for Linux and Windows.** Organize an engagement as a
+tree of Markdown notes. Paste a screenshot next to a finding and keep both
+in one encrypted `.partner` file. No account is required.
 
-Partner takes the best of CherryTree (one encrypted file per mission) and
-Obsidian (fast, pleasant note-taking): every mission lives in a single
-`.partner` file, encrypted with the [age](https://age-encryption.org/v1)
-format, so the file can travel anywhere (USB key, cloud sync, email) and
-stay unreadable without the passphrase or key.
+[Get Partner](#get-partner) · [First document](#your-first-document) · [Restore a backup](#restore-a-backup) · [Security](#security-and-privacy)
 
-- Linux (native binary or **Flatpak**) and Windows (MSI).
-- Pure Rust, egui UI, no telemetry, no accounts, no cloud.
-- Flatpak builds request **no network permission**; file access goes through
-  the xdg-document portal.
+> [!IMPORTANT]
+> **Pre-release software.** Evaluate Partner with synthetic data. Before using
+> client material, have your organization review the build, storage location
+> and recovery procedure. Test a restore on the workstation you plan to use.
 
-## Features (v1)
+## Get Partner
 
-- One `.partner` file per mission: hierarchical note tree (drag & drop,
-  rename, search), Markdown editor with live preview split view.
-- Screenshots pasted from the clipboard are embedded **inside the encrypted
-  file** (`partner://blob/…`).
-- Encryption: age v1 — passphrase (scrypt) **or** X25519 key(s) (age1…).
-  Interoperable with the `age` / `rage` CLIs.
-- Auto-lock after inactivity (plaintext wiped from memory, passphrase never
-  stored), atomic saves, 5 rotating encrypted backups, `0600` permissions,
-  single-instance file lock.
-- Shortcuts: `Ctrl+P` quick switcher, `Ctrl+Shift+P` command palette,
-  `Ctrl+S` save, `Ctrl+L` lock, `Ctrl+E` toggle preview.
-- In-app updater for native builds (checks GitHub Releases, verifies
-  SHA-256 against `checksums.txt` before install). Flatpak builds update via
-  the system package manager and have no network access.
+Check [GitHub Releases](https://github.com/Nariod/Partner/releases) for
+published builds. Until a release is available, you can build the desktop
+app from source. CI artifacts are test builds.
 
-## Security
+<details>
+<summary><strong>Build and run on Linux or Windows</strong></summary>
 
-- File format and threat model: [`docs/FORMAT.md`](docs/FORMAT.md),
-  [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md).
-- Report vulnerabilities privately: see [`SECURITY.md`](SECURITY.md).
-- CI on every PR: fmt, clippy `-D warnings`, tests (Linux + Windows),
-  `cargo-deny` (advisories/licenses), gitleaks (secrets), CodeQL (Rust).
-  `main` is protected; releases are built by CI on `v*.*.*` tags with
-  published SHA-256 checksums. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
-
-## Build
-
-Requires Rust ≥ 1.89.
+Install Git and the current stable [Rust toolchain](https://rustup.rs/).
+On Windows, install the Visual Studio C++ build tools and Windows SDK.
+On Linux, use a graphical session with a C compiler, linker and `pkg-config`.
 
 ```sh
-cargo build --release        # native binary: target/release/partner
-cargo test --workspace       # tests (core crypto/storage/model/update)
+git clone https://github.com/Nariod/Partner.git
+cd Partner
+cargo test --workspace --locked
+cargo build --release --workspace --locked
 ```
 
-### Flatpak (Linux)
+| Platform | Run from the repository root |
+| --- | --- |
+| Linux | `./target/release/partner` |
+| Windows (PowerShell) | `.\target\release\partner.exe` |
 
-```sh
-flatpak-builder --force-clean build-dir packaging/io.github.Nariod.Partner.yml
-flatpak build-bundle repo partner.flatpak io.github.Nariod.Partner
-```
+For a repeatable evaluation, record the output of `git rev-parse HEAD`
+and `rustc --version` alongside your test results.
 
-The manifest uses the GNOME 47 runtime/SDK (ships cargo/rustc) and requests
-only wayland/x11/ipc/dri + the document portal — no network, no home access.
+</details>
 
-### Windows
+## Your first document
 
-```sh
-cargo build --release        # target\release\partner.exe
-```
+1. Choose **File → New encrypted file…**. Pick a private local folder and
+   a neutral filename such as `demo.partner`. Enter a title and confirm a
+   strong, unique passphrase. Keep it in an approved password manager.
+2. Create a note with **Ctrl+N**. Use **Edit → New sub-note** to group
+   observations under a finding. **Ctrl+E** toggles the Markdown preview.
+3. Choose **Edit → Paste image from clipboard** to embed a screenshot.
+   **Ctrl+P** jumps to another note. **Ctrl+Shift+P** opens the command palette.
+4. Save with **Ctrl+S** and check for **Saved** before switching documents,
+   locking with **Ctrl+L** or quitting. Reopen with **Ctrl+O** and verify
+   that the text and screenshot are there.
 
-The release workflow also builds an MSI (WiX) — see
-`packaging/windows/partner.wxs`.
+Under **Help → Settings**, the defaults are a 30-second autosave interval,
+a 10-minute inactivity lock and five encrypted backups. Save explicitly
+before leaving your workstation. Lock the operating system as well.
 
-## Usage
+### Opening an existing file
 
-1. **File → New encrypted file**: pick a location (`mission.partner`), set a
-   strong passphrase (or generate an age keypair from **Help → About** and
-   use the secret key at unlock time).
-2. Create notes in the left tree, write Markdown, paste screenshots (🖼 or
-   **Edit → Paste image**).
-3. `Ctrl+S` saves (also auto-saves every 30 s); the app auto-locks after 10
-   min idle (configurable in Settings).
-4. The `.partner` file can be opened with `rage -d -i key.txt mission.partner`
-   too — the format is standard age around a documented payload.
+Enter its passphrase or choose **Use an age secret key instead** for an
+X25519 file. Partner needs the secret key that matches a recipient.
+Treat multi-recipient files as read-only.
+Saving with a single credential can remove access for other recipients.
 
-## Roadmap
+**There is no password reset.** An encrypted backup still needs the
+credential used when that version was saved.
 
-- v2: French UI, age PQ recipients (mlkem768x25519), code signing of
-  installers, in-app encrypted history/snapshots, PDF/HTML export (with a
-  cleartext warning), graph view, backlinks, templates.
-- The `.partner` container stays age; only the inner payload version may
-  evolve (versioned, see `docs/FORMAT.md`).
+### If a save fails
 
-## License
+Keep the app open. Check free space and folder permissions, then use
+**File → Save as…** to save under a new name in a private local folder.
+Confirm the save before closing. A backup can only recover changes that
+were written to disk.
 
-AGPL-3.0 — see [LICENSE](LICENSE).
+## Restore a backup
+
+Partner keeps previous versions beside the working file. For
+`demo.partner`, the newest previous version is `demo.partner.bak1`.
+Each save can rotate older versions out of this folder.
+
+1. Preserve the original and its backups. Copy `demo.partner.bak1` to a
+   separate private folder and name the copy `recovered.partner`.
+2. Open the copy in Partner. Check the latest expected note and its images.
+   If necessary, try `.bak2` and earlier versions using fresh copies.
+3. Keep the verified recovery copy separate until you have confirmed which
+   version to use. Maintain an independent encrypted backup on approved
+   storage in case the device is lost or damaged.
+
+## Security and privacy
+
+| What to consider | How to handle it |
+| --- | --- |
+| File contents | Partner encrypts notes and embedded images with [age v1](https://age-encryption.org/v1). The decrypted payload uses Partner's [document format](docs/FORMAT.md). |
+| Local traces | Filenames, paths, timestamps and approximate file size can be visible. Recent paths are stored in local settings. Avoid client identifiers in file and folder names. |
+| Workstation | Protect the device, clipboard history and backups. Locking cannot guarantee that every copy in RAM, swap or graphics memory is erased. |
+| Shared storage | Edit one local copy at a time. A local file lock cannot coordinate edits across devices. Transfer closed files through approved channels. |
+| Network access | Native builds check GitHub Releases on startup and periodically by default. Change this under **Help → Settings**. The Flatpak manifest omits network access. |
+
+**Report security issues privately** using the [security policy](SECURITY.md).
+Keep client files, screenshots and credentials out of public issues and pull requests.
+
+[Threat model](docs/THREAT_MODEL.md) · [Dependency updates](SECURITY.md#dependency-updates) · [Contributing](CONTRIBUTING.md) · [AGPL-3.0-only](LICENSE)
