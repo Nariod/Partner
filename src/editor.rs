@@ -393,6 +393,17 @@ fn render_blob_image(
         ui.label(RichText::new("⚠ missing image").weak());
         return;
     };
+    const MAX_PIXELS: u64 = 64 * 1024 * 1024;
+    let dims = image::ImageReader::new(std::io::Cursor::new(&blob.data))
+        .with_guessed_format()
+        .ok()
+        .and_then(|r| r.into_dimensions().ok());
+    if let Some((w, h)) = dims {
+        if w as u64 * h as u64 > MAX_PIXELS {
+            ui.label(RichText::new("⚠ image too large to display").weak());
+            return;
+        }
+    }
     match image::load_from_memory(&blob.data) {
         Ok(img) => {
             let rgba = img.to_rgba8();

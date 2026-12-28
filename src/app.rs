@@ -74,12 +74,18 @@ pub struct PartnerApp {
     update_state: UpdateState,
     update_running: bool,
     last_update_check: Option<Instant>,
+    cli_file: Option<PathBuf>,
 }
 
 impl PartnerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        Self::with_config(Config::load())
+        let mut app = Self::with_config(Config::load());
+        app.cli_file = std::env::args()
+            .nth(1)
+            .filter(|a| !a.starts_with('-') && PathBuf::from(a).is_file())
+            .map(PathBuf::from);
+        app
     }
 
     fn with_config(config: Config) -> Self {
@@ -108,6 +114,7 @@ impl PartnerApp {
             update_state: UpdateState::Idle,
             update_running: false,
             last_update_check: None,
+            cli_file: None,
         }
     }
 
@@ -1061,6 +1068,9 @@ impl eframe::App for PartnerApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Some(p) = self.cli_file.take() {
+            self.actions.push(Action::OpenRecent(p));
+        }
         self.poll_activity(ui);
         if !self.screen.must_recover() {
             self.handle_shortcuts(ui);
